@@ -1,0 +1,683 @@
+From e9357c9d15ea5e91ee86ea8c5ed4654ea92d0a2e Mon Sep 17 00:00:00 2001
+From: netrace <netrace@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 20:42:26 +0000
+Subject: [PATCH] YSF: play Voice FR (VW) calls (#310)
+
+A VW frame's five voice channels are P25 Phase 1's 144-bit IMBE frames:
+the receiver hands them to the IMBE decoder, loaded from the P25 overlay
+up to its decoder state only (.ysf_vw_bss), so neither YSF's nor P25's
+RAM margin shrinks. The sub-header frame (FN 0, FT 1) carries only VCH 3
+and 4: muted. DN (V/D mode 2) is unchanged. VW is received, not sent.
+
+Tested on the PC with an FTM-400D VW recording: 240 frames, 1185 IMBE
+frames with no bit corrected; the DN recording decodes byte for byte as
+before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01MyeyRvN3UD1MpiX6CTWthg
+---
+ docs/manual.en.md        |  5 ++-
+ docs/manual.md           |  4 +--
+ src/app/qso_panel.c      |  2 +-
+ src/ckcpu.ld             | 12 +++++++
+ src/dmr/vocoder.c        | 21 +++++++++--
+ src/dmr/vocoder.h        |  8 ++++-
+ src/services/ysf_core.c  | 44 +++++++++++++++++++++--
+ src/services/ysf_core.h  | 15 +++++---
+ src/services/ysf_radio.c | 77 ++++++++++++++++++++++++++++++++++++++--
+ src/services/ysf_radio.h |  8 +++--
+ ysf/README.md            |  8 ++++-
+ ysf/c/build.sh           |  3 +-
+ ysf/c/ysf_test.c         | 69 +++++++++++++++++++++++++++++++++--
+ 13 files changed, 250 insertions(+), 26 deletions(-)
+
+diff --git a/docs/manual.en.md b/docs/manual.en.md
+index 58bd223..c93b408 100644
+--- a/docs/manual.en.md
++++ b/docs/manual.en.md
+@@ -259,8 +259,7 @@ comes the target, `ALL`, with the CAN on the right of its line (e.g. `CAN 0`).
+   on a VFO it is kept.
+ - **Transmit**: V/D mode 2 (DN on Yaesu radios), always to ALL, from the callsign in the CPS's General settings. A call
+   received shows the caller's callsign in large letters (joining a call late: the callsign after about half a second).
+-- **Receive**: DN (V/D mode 2) and V/D mode 1 are played. VW (full rate voice, IMBE) is shown but not played (`VW` on
+-  the status bar).
++- **Receive**: DN (V/D mode 2), V/D mode 1 and VW (full rate voice, IMBE: `VW` on the status bar) are played.
+ - Received by software demodulation as P25; transmitted with our own AMBE+2 encoder at YSF's +-2.7 kHz deviation. Tested
+   with an MMDVM hotspot (it decodes our transmissions at 0.1 - 0.2 % BER) and with real Yaesu FTM-400D recordings.
+ - The CPS does not support YSF channels yet: use the VFO, or set a channel's mode to YSF in its details on the radio.
+@@ -864,6 +863,6 @@ firmware: see the README.
+ - NXDN: NXDN48 simplex in clear only (no NXDN96, trunking or encryption); a caller shows as its ID, there is no NXDN
+   ID to callsign database yet.
+ - M17: simplex voice and text messages only (no other packet data, no encryption), always to ALL; the voice is duller than DMR / NXDN (Codec 2 3200).
+-- YSF: DN (V/D mode 2) simplex voice only, always to ALL; VW (full rate) is shown, not played; no Wires-X, GPS, pictures or other data.
++- YSF: transmits DN (V/D mode 2) simplex voice only, always to ALL (VW is received, not sent); no Wires-X, GPS, pictures or other data.
+ - D-STAR: voice and the message (no GPS / D-PRS, fast data); one repeater (the CPS's General page); YOUR set in the CPS only; tone frames are not played.
+ - Not fully tested on the air yet: the hotspot's CW ID, satellite passes, talkaround, distance sort.
+diff --git a/docs/manual.md b/docs/manual.md
+index 9f61c12..b224983 100644
+--- a/docs/manual.md
++++ b/docs/manual.md
+@@ -218,7 +218,7 @@ CAN 在这一行的右边（如 `CAN 0`）。
+   仍是反向中继；未输入满 5 位不会发射。
+ - **发射**：V/D 模式 2（八重洲电台上叫 DN），目标固定为 ALL，源呼号是 CPS「常规」里的呼号。收到呼叫时大字显示对方呼号
+   （中途加入时，约半秒后收到呼号）。
+-- **接收**：DN（V/D 模式 2）和 V/D 模式 1 放音。VW（全速率语音，IMBE）只显示呼叫、不放音（状态栏显示 `VW`）。
++- **接收**：DN（V/D 模式 2）、V/D 模式 1 和 VW（全速率语音，IMBE，状态栏显示 `VW`）都放音。
+ - 收：和 P25 一样用软件解调；发：我们自己的 AMBE+2 编码，频偏按 YSF 的 ±2.7 kHz。已经和 MMDVM 热点互通实测
+   （热点收我们的发射误码率 0.1 – 0.2 %），也用八重洲 FTM-400D 的真实录音测过接收。
+ - CPS 还不支持 YSF 信道：用 VFO，或在电台的信道详情里把模式改成 YSF。
+@@ -673,6 +673,6 @@ py tools\ids\id_db.py write COM6             （电台开机，插好编程线
+ - P25 只有直通的组呼明语，集群只能跟随收听（Phase 1，见上面的集群跟随）；已知问题见 [P25 说明](p25.md) 第 6 节。
+ - NXDN 只有 NXDN48 直通明语（没有 NXDN96、集群、加密）；来电只显示 ID，还没有 NXDN ID 到呼号的数据库。
+ - M17 只有直通语音和短信（没有其他数据、加密），发射目标只能是 ALL；语音质量不如 DMR / NXDN（Codec 2 3200）。
+-- YSF 只发 DN（V/D 模式 2）直通语音，目标只能是 ALL；VW（全速率语音）只显示不放音；没有 Wires-X、GPS、图片等数据。
++- YSF 只发 DN（V/D 模式 2）直通语音，目标只能是 ALL（VW 只收不发）；没有 Wires-X、GPS、图片等数据。
+ - D-STAR 只有语音和短消息（没有 GPS / D-PRS、快速数据）；中继只能设一个（CPS「常规」）；YOUR 只能在 CPS 里改；单音帧不放音。
+ - 以下功能还没有在空中完整实测：热点的 CW ID、卫星过境、脱网、按距离排序。
+diff --git a/src/app/qso_panel.c b/src/app/qso_panel.c
+index af9a380..1806e46 100644
+--- a/src/app/qso_panel.c
++++ b/src/app/qso_panel.c
+@@ -414,7 +414,7 @@ void qso_panel_draw_ysf(const ysf_call_t *call, const char *channel_name, const
+     char dgid[12];
+ 
+     snprintf(dgid, sizeof(dgid), "DG-ID %u", (unsigned)call->dgid);
+-    draw_callsign_call("YSF", call->src, to, call->muted ? "VW" : NULL, dgid, channel_name, power);
++    draw_callsign_call("YSF", call->src, to, call->vw ? "VW" : NULL, dgid, channel_name, power);
+ }
+ 
+ void qso_panel_draw_dstar(const dstar_call_t *call, const char *channel_name, const char *power)
+diff --git a/src/ckcpu.ld b/src/ckcpu.ld
+index 460e605..ef1c4dc 100644
+--- a/src/ckcpu.ld
++++ b/src/ckcpu.ld
+@@ -168,12 +168,21 @@ SECTIONS
+ 	.p25_bss __p25_load_end (NOLOAD) : {
+ 		*/p25/imbe/imbe_dec*(.sbss* .bss* COMMON)
+ 		*/p25/imbe/imbe_parms*(.sbss* .bss* COMMON)
++		. = ALIGN(0x4) ;
++		__p25_dec_bss_end = . ; /* the IMBE decoder's variables end: YSF's VW (dmr/vocoder.c overlay_imbe_dec_use()) */
+ 		*/p25/imbe/imbe_enc*(.sbss* .bss* COMMON)
+ 		*/p25/imbe/imbe_ana.*(.sbss* .bss* COMMON)
+ 		*(.p25_bss*)
+ 		. = ALIGN(0x4) ;
+ 		__p25_ram_end = . ;
+ 	}
++	/* YSF's VW (services/ysf_radio.c, dmr/vocoder.c overlay_imbe_dec_use()): its IMBE decoder state after the decoder's
++	   own variables, over the rest of the P25 receiver's RAM (never both), cleared with them */
++	.ysf_vw_bss __p25_dec_bss_end (NOLOAD) : {
++		*(.ysf_vw_bss*)
++		. = ALIGN(0x4) ;
++		__ysf_vw_end = . ;
++	}
+ 	.m17_bss __m17_load_end (NOLOAD) : {
+ 		*/services/c2dec.o(.sbss* .bss* COMMON)
+ 		*/services/c2enc.o(.sbss* .bss* COMMON)
+@@ -198,6 +207,9 @@ SECTIONS
+ 	ASSERT(ADDR(.dmrs_rx) + SIZEOF(.dmrs_rx) <= 0x00057000, "the DMR receiver's RAM runs into the start stack")
+ 	ASSERT(ADDR(.ysf_rx) + SIZEOF(.ysf_rx) <= 0x00057000, "the YSF receiver's RAM runs into the start stack")
+ 	ASSERT(ADDR(.dstar_rx) + SIZEOF(.dstar_rx) <= 0x00057000, "the D-STAR receiver's RAM runs into the start stack")
++	/* YSF's VW: the P25 overlay's code, the IMBE decoder's variables and YSF's decoder state in the AMBE overlay's
++	   place, under the YSF receiver's state (which stays) */
++	ASSERT(__ysf_vw_end <= ADDR(.ysf_rx), "the IMBE decoder runs into the YSF receiver's RAM")
+ 	__vocoder_flash_start = LOADADDR(.vocoder_overlay);
+ 	__p25_flash_start = LOADADDR(.p25_overlay);
+ 	__m17_flash_start = LOADADDR(.m17_overlay);
+diff --git a/src/dmr/vocoder.c b/src/dmr/vocoder.c
+index ae528c3..3d0e056 100644
+--- a/src/dmr/vocoder.c
++++ b/src/dmr/vocoder.c
+@@ -42,7 +42,7 @@
+ #include "p25_radio.h"
+ 
+ extern uint8_t __vocoder_ram_start[], __vocoder_load_end[], __vocoder_ram_end[], __vocoder_flash_start[];
+-extern uint8_t __p25_ram_start[], __p25_load_end[], __p25_ram_end[], __p25_flash_start[];
++extern uint8_t __p25_ram_start[], __p25_load_end[], __p25_ram_end[], __p25_flash_start[], __ysf_vw_end[];
+ extern uint8_t __m17_ram_start[], __m17_load_end[], __m17_ram_end[], __m17_flash_start[];
+ 
+ // An overlay into its RAM: the code and tables from the flash, the variables cleared (ckcpu.ld: not in the image)
+@@ -104,7 +104,10 @@ void vocoder_load(void)
+ bool vocoder_sync(void)
+ {
+     if (!loaded) {
+-        if ((owner != OVERLAY_NONE) && (owner != OVERLAY_AMBE)) {
++        // the IMBE decoder in its place for the owner (a VW call, overlay_imbe_dec_use()): put back by the owner, not
++        // from here; once released, loaded as after any other overlay
++        if (((owner != OVERLAY_NONE) && (owner != OVERLAY_AMBE)) ||
++            ((owner == OVERLAY_AMBE) && (overlay == OVERLAY_IMBE_DEC))) {
+             overlay_refused++;
+             return false;
+         }
+@@ -135,6 +138,20 @@ void overlay_use(int which)
+     }
+ }
+ 
++bool overlay_imbe_dec_use(void)
++{
++    if (overlay == OVERLAY_IMBE_DEC) {
++        return true;
++    }
++    if (owner != OVERLAY_AMBE) {
++        overlay_refused++;
++        return false;
++    }
++    overlay_load(__p25_ram_start, __p25_load_end, __ysf_vw_end, __p25_flash_start); // up to YSF's decoder state
++    overlay = OVERLAY_IMBE_DEC;
++    return true;
++}
++
+ void overlay_claim(int which)
+ {
+     owner = OVERLAY_NONE; // (the last owner released it; a claim over another's is a mistake, the new one wins)
+diff --git a/src/dmr/vocoder.h b/src/dmr/vocoder.h
+index 88d2acf..827b868 100644
+--- a/src/dmr/vocoder.h
++++ b/src/dmr/vocoder.h
+@@ -40,8 +40,14 @@ bool vocoder_sync(void);
+ // The overlay RAM (ckcpu.ld): our AMBE vocoder (DMR) or the P25 receiver's IMBE decoder, one at a time. Loads the one
+ // asked for (zeroing its variables) if the other one is there.
+ // OVERLAY_APRS: no code, only the RAM (ckcpu.ld .aprs_rx) for the APRS receiver (aprs_radio.c)
+-enum { OVERLAY_NONE, OVERLAY_AMBE, OVERLAY_P25, OVERLAY_M17, OVERLAY_APRS };
++enum { OVERLAY_NONE, OVERLAY_AMBE, OVERLAY_P25, OVERLAY_M17, OVERLAY_APRS, OVERLAY_IMBE_DEC };
+ void overlay_use(int which);
++// OVERLAY_IMBE_DEC: the P25 overlay's IMBE decoder in the vocoder's place for the AMBE overlay's owner (YSF's VW calls,
++// ysf_radio.c): the P25 overlay's code and tables, only the decoder's variables and the caller's decoder state cleared
++// (ckcpu.ld .ysf_vw_bss), so the receiver's state after the vocoder's RAM stays. While it owns the overlay and until
++// overlay_use(OVERLAY_AMBE) puts the vocoder back, the DMR engine's vocoder_sync() is refused. false: the overlay RAM
++// is another owner's
++bool overlay_imbe_dec_use(void);
+ // The owner of the overlay RAM while a receiver or transmitter runs from it (P25, NXDN, M17: their code, state and
+ // task stacks): until it releases it, no other overlay is loaded over it. The DMR engine may still call codecInit()
+ // when it doesn't stand aside (p25_phy_active() false: the moments around a transmission's start and end); loading the
+diff --git a/src/services/ysf_core.c b/src/services/ysf_core.c
+index 6ba6bbc..cc56bd9 100644
+--- a/src/services/ysf_core.c
++++ b/src/services/ysf_core.c
+@@ -323,6 +323,29 @@ static int vd2_voice_get(const uint8_t *frame, int j, uint8_t d49[49])
+     return errs;
+ }
+ 
++/* ---- Voice FR (VW) voice ---- */
++
++// Where IMBE channel bit i (c0 bit 22 first .. c7, imbe.h's order) is sent in its 144-bit VCH: P25 Phase 1's IMBE
++// interleave, which VW uses as it is (ysf/facts.md 4.5)
++static const uint8_t VW_INTERLEAVE[144] = {
++    0, 7,  12, 19, 24, 31, 36, 43, 48, 55, 60, 67, 72, 79, 84, 91, 96,  103, 108, 115, 120, 127, 132, 139,
++    1, 6,  13, 18, 25, 30, 37, 42, 49, 54, 61, 66, 73, 78, 85, 90, 97,  102, 109, 114, 121, 126, 133, 138,
++    2, 9,  14, 21, 26, 33, 38, 45, 50, 57, 62, 69, 74, 81, 86, 93, 98,  105, 110, 117, 122, 129, 134, 141,
++    3, 8,  15, 20, 27, 32, 39, 44, 51, 56, 63, 68, 75, 80, 87, 92, 99,  104, 111, 116, 123, 128, 135, 140,
++    4, 11, 16, 23, 28, 35, 40, 47, 52, 59, 64, 71, 76, 83, 88, 95, 100, 107, 112, 119, 124, 131, 136, 143,
++    5, 10, 17, 22, 29, 34, 41, 46, 53, 58, 65, 70, 77, 82, 89, 94, 101, 106, 113, 118, 125, 130, 137, 142,
++};
++
++void ysf_vw_voice_get(const ysf_rx *r, int j, uint8_t out18[18])
++{
++    memset(out18, 0, 18);
++    for (int i = 0; i < 144; i++) {
++        if (get_bit(r->dib, 240 + 144 * j + VW_INTERLEAVE[i])) {
++            out18[i >> 3] |= (uint8_t)(0x80 >> (i & 7));
++        }
++    }
++}
++
+ /* ---- receive ---- */
+ 
+ static int sync_wrong(uint64_t sh)
+@@ -345,6 +368,7 @@ void ysf_rx_reset(ysf_rx *r)
+     r->locked = false;
+     r->discard = false;
+     r->vd = false;
++    r->vw = false;
+     r->pos = 0;
+     r->since = 0;
+     r->misses = 0;
+@@ -357,11 +381,12 @@ static void start_frame(ysf_rx *r)
+     }
+     r->pos = YSF_SYNC_DIBITS;
+     r->vd = false;
++    r->vw = false;
+     r->discard = false;
+ }
+ 
+ // FICH_END: the FICH is in (dibits 0 .. 119); voice segment j of a V/D frame is in at VOICE_END(j) (its bits end at
+-// 240 + 144 j + 143, in V/D mode 1 and 2 alike)
++// 240 + 144 j + 143, in V/D mode 1 and 2 alike; so do VW's voice channels)
+ #define FICH_END     120
+ #define VOICE_END(j) (192 + 72 * (j))
+ 
+@@ -406,6 +431,7 @@ static ysf_rx_event_t fich_in(ysf_rx *r)
+     r->frames++;
+     const ysf_fich_t *h = &r->fich;
+     r->vd = (h->fi == YSF_FI_CC) && ((h->dt == YSF_DT_VD2) || (h->dt == YSF_DT_VD1));
++    r->vw = (h->fi == YSF_FI_CC) && (h->dt == YSF_DT_VFR);
+     return YSF_RX_FICH;
+ }
+ 
+@@ -433,6 +459,15 @@ static ysf_rx_event_t voice_in(ysf_rx *r, int j)
+     return YSF_RX_VOICE;
+ }
+ 
++// a VW voice channel in: not decoded here (the IMBE frame layer is the receiver's: ysf_vw_voice_get())
++static ysf_rx_event_t vw_in(ysf_rx *r, int j)
++{
++    r->voice_err[j] = 0;
++    r->voice_j = (uint8_t)j;
++    r->voices = (uint8_t)(j + 1);
++    return YSF_RX_VOICE;
++}
++
+ // the whole frame in: its data channel(s)
+ static ysf_rx_event_t frame_in(ysf_rx *r)
+ {
+@@ -446,6 +481,8 @@ static ysf_rx_event_t frame_in(ysf_rx *r)
+     }
+     if (r->vd) { // its last voice segment ends with the frame: decoded here, given with YSF_RX_FRAME
+         voice_in(r, 4);
++    } else if (r->vw) {
++        vw_in(r, 4);
+     }
+     if ((h->fi == YSF_FI_HC) || (h->fi == YSF_FI_TC) || (h->dt == YSF_DT_DFR)) {
+         r->dch_n = 2;
+@@ -476,8 +513,9 @@ ysf_rx_event_t ysf_rx_dibit(ysf_rx *r, uint8_t dibit)
+         if (r->pos == FICH_END) {
+             return fich_in(r);
+         }
+-        if (r->vd && (r->pos >= VOICE_END(0)) && (((r->pos - VOICE_END(0)) % 72) == 0)) { // segments 0 .. 3
+-            return voice_in(r, (r->pos - VOICE_END(0)) / 72);
++        if ((r->vd || r->vw) && (r->pos >= VOICE_END(0)) && (((r->pos - VOICE_END(0)) % 72) == 0)) { // 0 .. 3
++            int j = (r->pos - VOICE_END(0)) / 72;
++            return r->vd ? voice_in(r, j) : vw_in(r, j);
+         }
+         return YSF_RX_NONE;
+     }
+diff --git a/src/services/ysf_core.h b/src/services/ysf_core.h
+index 0325614..9c6bd38 100644
+--- a/src/services/ysf_core.h
++++ b/src/services/ysf_core.h
+@@ -52,9 +52,10 @@ void ysf_fich_unpack(const uint8_t in[4], ysf_fich_t *f);
+ typedef enum {
+     YSF_RX_NONE,
+     YSF_RX_FICH,  // a frame's FICH in (decoded: fich_ok, or guessed within a call): fich, sync_wrong
+-    YSF_RX_VOICE, // a V/D frame's voice segment voice_j in: voice[voice_j], voice_err[voice_j]
+-    YSF_RX_FRAME, // the frame's end: its data channel(s) below (dch_n); a V/D frame's last voice segment (voice_j 4,
+-                  // voices 5) in with it
++    YSF_RX_VOICE, // a V/D frame's voice segment voice_j in: voice[voice_j], voice_err[voice_j]; a VW frame's voice
++                  // channel voice_j in (ysf_vw_voice_get())
++    YSF_RX_FRAME, // the frame's end: its data channel(s) below (dch_n); a V/D or VW frame's last voice segment
++                  // (voice_j 4, voices 5) in with it
+     YSF_RX_LOST,  // the frames' sync lost (frames in a row without sync and FICH)
+ } ysf_rx_event_t;
+ 
+@@ -66,6 +67,7 @@ typedef struct {
+     uint8_t misses;     // locked: frames in a row without their sync and FICH
+     bool discard;       // the frame being read has no FICH: read to its end (its place kept), dropped
+     bool vd;            // the frame being read is V/D (mode 1 or 2): its voice segments decoded as they come
++    bool vw;            // ... is a VW communication frame: its voice channels given as they come
+     uint8_t dib[YSF_FRAME_DIBITS];
+     // the last frame's results
+     bool fich_ok;
+@@ -75,7 +77,7 @@ typedef struct {
+     uint8_t dch_n;       // its data channels decoded: 0 (none / VW), 1 (V/D), 2 (HC, TC, data FR)
+     bool dch_ok[2];      // their CRC
+     uint8_t dch[2][20];  // V/D mode 2: 10 bytes, the others 20
+-    uint8_t voices;      // AMBE+2 frames of the frame decoded so far (V/D 1 and 2: 5 at its end), else 0
++    uint8_t voices;      // voice frames of the frame in so far (V/D 1 and 2: AMBE+2 decoded; VW: IMBE; 5 at its end)
+     uint8_t voice_j;     // the voice segment just decoded (YSF_RX_VOICE)
+     uint8_t voice[5][9]; // as DMR's 72-bit frames (the vocoder's input)
+     uint8_t voice_err[5]; // V/D 2: triplets not unanimous (of 27); V/D 1: Golay corrections
+@@ -85,6 +87,11 @@ typedef struct {
+ 
+ void ysf_rx_init(ysf_rx *r);
+ ysf_rx_event_t ysf_rx_dibit(ysf_rx *r, uint8_t dibit);
++// A Voice FR ("VW", YSF_DT_VFR) frame's voice channel j (0 - 4) at its YSF_RX_FRAME, as the IMBE frame layer's 18
++// bytes (imbe.h): P25 Phase 1's 144-bit IMBE frame (its FEC, scrambling and interleave). The sub-header (FN 0, FT 1)
++// has only channels YSF_VW_SUBHEADER_FIRST .. 4 (ysf/facts.md 4.5)
++#define YSF_VW_SUBHEADER_FIRST 3
++void ysf_vw_voice_get(const ysf_rx *r, int j, uint8_t out18[18]);
+ void ysf_rx_reset(ysf_rx *r); // hunting again
+ 
+ /* transmit: frames as dibits (480: 100 ms) */
+diff --git a/src/services/ysf_radio.c b/src/services/ysf_radio.c
+index 47478cc..f04ac69 100644
+--- a/src/services/ysf_radio.c
++++ b/src/services/ysf_radio.c
+@@ -33,7 +33,9 @@
+  * no de-emphasis) in halves of 256 samples; the software receivers' task (afrx.c) gives each half to p25_demod.c set
+  * up with YSF's 20-symbol sync (C4FM, 4800 symbols/s, root raised cosine 0.2: P25's receive filter is YSF's), whose
+  * dibits go into ysf_core.c (frames, FICH, DCH, voice). Each V/D mode 2 or 1 frame's five AMBE+2 frames go through
+- * our vocoder into the playback's queue of 20 ms frames (voice_play.c, the prompt FIFO).
++ * our vocoder into the playback's queue of 20 ms frames (voice_play.c, the prompt FIFO); a Voice FR ("VW") frame's five
++ * IMBE frames (P25 Phase 1's) through the P25 overlay's IMBE decoder, put in the vocoder's place for a VW call
++ * (overlay_imbe_dec_use(): this receiver's state stays) and the vocoder back for V/D frames and at the call's end.
+  *
+  * The call: from a header (HC: CSD1 = the destination and the caller) or late, from a V/D frame with its FICH
+  * decoded (the caller then from the FN 1 frame's DCH); ended by the terminator (TC) or CALL_TIMEOUT without a frame.
+@@ -63,6 +65,7 @@
+ #include "last_heard.h"
+ #include "voice_play.h"
+ #include "afrx.h"
++#include "imbe.h"
+ 
+ #define PCM_FRAMES    16  // 320 ms of decoded voice
+ #define PLAY_START    1   // frames queued before the playback starts, and the time from the first: the voice segments
+@@ -92,6 +95,9 @@ static ysf_rx rx OVERLAY_BSS;
+ static int16_t pcm[PCM_FRAMES][VOICE_PLAY_SAMPLES] OVERLAY_BSS; // the playback's queue
+ static uint8_t tx_dibits[YSF_FRAME_DIBITS] OVERLAY_BSS;
+ static uint8_t tx_ambe[5][9] OVERLAY_BSS;
++// VW's IMBE decoder state: after the decoder's own variables, over the P25 receiver's RAM (ckcpu.ld .ysf_vw_bss,
++// cleared by overlay_imbe_dec_use()'s load), not in this receiver's
++static imbe_decoder vw_dec __attribute__((section(".ysf_vw_bss")));
+ // the last frames' FICH and voice frames for tools over the cable (ysf/py): 4 FICH bytes, sync wrong, the voice
+ // errors (5), the 5 AMBE frames (45 bytes) = 55 bytes each
+ #define FRAME_LOG 64
+@@ -104,6 +110,8 @@ static TickType_t last_frame;
+ static uint32_t rx_frames_logged; // CC frames of the call in the delay log (p25_radio.c)
+ static volatile TickType_t heard_at;
+ static volatile bool heard;
++static bool vw_dec_ready; // vw_dec set up since the call began and the IMBE decoder was loaded
++static bool vw_loaded;    // the IMBE decoder in the overlay RAM for the frame being read (else its voice is silence)
+ 
+ /* ---- the call ---- */
+ 
+@@ -135,6 +143,7 @@ static void call_begin(void)
+         call.active = true;
+         rx_frames_logged = 0;
+         last_frame = xTaskGetTickCount();
++        vw_dec_ready = false;
+         vocoderReset();
+         voice_play_prepare(); // the speaker on while the voice comes
+         ysf_radio_stats.calls++;
+@@ -142,8 +151,16 @@ static void call_begin(void)
+     }
+ }
+ 
++// The vocoder back in the overlay RAM if a VW call had the IMBE decoder there (nothing if it is there)
++static void vocoder_back(void)
++{
++    overlay_use(OVERLAY_AMBE);
++    vw_loaded = false;
++}
++
+ static void call_end(void)
+ {
++    vocoder_back(); // for the next call, and the transmit's encoder
+     call.active = false;
+     voice_play_end(); // what is queued played out, then the speaker off
+     call_publish();
+@@ -182,6 +199,39 @@ static void voice(const uint8_t ambe[9], bool good)
+     ysf_radio_stats.voice_frames++;
+ }
+ 
++// a VW voice channel: IMBE, its errors corrected by the frame layer (in flash), then the decoder (in the overlay)
++static void vw_voice(int j, bool silent)
++{
++    int16_t *out = voice_play_frame();
++    if (!out) { // the playback fell behind: the newest frame dropped
++        ysf_radio_stats.pcm_drops++;
++        return;
++    }
++    uint32_t t0 = systime_get_us();
++    if (!silent && vw_loaded && !call.muted) {
++        uint8_t in18[18], u88[88];
++        imbe_errors err;
++        ysf_vw_voice_get(&rx, j, in18);
++        imbe_decode_frame(in18, u88, &err);
++        rx.voice_err[j] = (uint8_t)(err.bad ? 255 : err.etotal); // for the frame log
++        ysf_radio_stats.vw_corrected += (uint32_t)err.etotal;
++        ysf_radio_stats.vw_bad += (err.bad != 0);
++        if (!vw_dec_ready) {
++            imbe_dec_init(&vw_dec);
++            vw_dec_ready = true;
++        }
++        imbe_dec_parms_frame(&vw_dec, u88, &err, out);
++    } else {
++        memset(out, 0, sizeof(pcm[0]));
++    }
++    uint32_t took = systime_get_us() - t0;
++    if (took > ysf_radio_stats.dec_us_max) {
++        ysf_radio_stats.dec_us_max = took;
++    }
++    voice_play_put();
++    ysf_radio_stats.voice_frames++;
++}
++
+ static void log_frame(void)
+ {
+     uint8_t *l = ysf_frame_log[ysf_frame_log_n % FRAME_LOG];
+@@ -209,6 +259,7 @@ static void on_fich(void)
+     heard = true;
+     heard_at = xTaskGetTickCount();
+     bool vd = (f->dt == YSF_DT_VD1) || (f->dt == YSF_DT_VD2);
++    bool vw = (f->dt == YSF_DT_VFR);
+     if (f->fi == YSF_FI_TC) {
+         if (call.active) {
+             call_end();
+@@ -230,11 +281,22 @@ static void on_fich(void)
+     call_begin();
+     taken = true;
+     last_frame = xTaskGetTickCount();
+-    call.muted = !vd;
++    call.muted = !vd && !vw;
++    call.vw = vw;
+     call.dgid = f->sc;
++    // the decoder for this frame's voice into the overlay RAM: the IMBE decoder for VW (refused: its voice is silence),
++    // the vocoder for V/D
++    if (vw) {
++        if (!vw_loaded) {
++            vw_dec_ready = false; // loaded now (vw_dec cleared): set up at the first voice
++        }
++        vw_loaded = overlay_imbe_dec_use();
++    } else if (vd) {
++        vocoder_back();
++    }
+ }
+ 
+-// a voice segment of a V/D frame in: played at once
++// a voice segment of a V/D frame or a voice channel of a VW frame in: played at once
+ static void on_voice(void)
+ {
+     if (!taken) {
+@@ -242,6 +304,14 @@ static void on_voice(void)
+     }
+     int j = rx.voice_j;
+     last_frame = xTaskGetTickCount();
++    if (rx.fich.dt == YSF_DT_VFR) {
++        // the sub-header (FN 0, FT 1; a guessed FICH can say so of the frame after it): its first channels are its
++        // data, its last ones not played either (they don't decode as voice from an FTM-400D: 14 bits corrected each);
++        // silence in their time
++        bool sub = rx.fich_ok && (rx.fich.fn == 0) && (rx.fich.ft == 1);
++        vw_voice(j, sub);
++        return;
++    }
+     voice(rx.voice[j], (rx.fich.dt == YSF_DT_VD1) ? (rx.voice_err[j] <= 6) : (rx.voice_err[j] <= VOICE_BAD));
+ }
+ 
+@@ -596,6 +666,7 @@ static void end_call(void)
+     if (call.active) {
+         call_end();
+     }
++    vocoder_back(); // before the transmit's encoder, and before the overlay is released
+ }
+ 
+ static const afrx_ops_t ops = {
+diff --git a/src/services/ysf_radio.h b/src/services/ysf_radio.h
+index a360aa1..286d83f 100644
+--- a/src/services/ysf_radio.h
++++ b/src/services/ysf_radio.h
+@@ -34,12 +34,13 @@
+ // The YSF (System Fusion) receiver and transmitter (ysf/README.md): the HR_C7000's recording of the discriminator
+ // (8 kHz) demodulated in software (p25_demod.c with YSF's sync: the same C4FM at 4800 symbols/s), the dibits into
+ // ysf_core.c, the V/D mode 2 ("DN") AMBE+2 frames through our vocoder to the speaker through the prompt FIFO.
+-// Transmits V/D mode 2 from the radio's callsign to ALL. Voice FR ("VW", IMBE) is received as a call (shown) but not
+-// played. Started by radio.c on a YSF channel, once the RF and the modem are set up as for DMR.
++// Transmits V/D mode 2 from the radio's callsign to ALL. Voice FR ("VW", IMBE) is received and played through the P25
++// overlay's IMBE decoder. Started by radio.c on a YSF channel, once the RF and the modem are set up as for DMR.
+ 
+ typedef struct {
+     bool active;   // a call is being received
+-    bool muted;    // not V/D mode 1 or 2 (VW, data): not played
++    bool muted;    // not V/D mode 1 or 2 or VW (data): not played
++    bool vw;       // Voice FR (VW, IMBE)
+     char src[11];  // the caller ("" not known yet: late entry before its FN 1 frame)
+     char dst[11];
+     uint8_t dgid;  // its DG-ID (the FICH's squelch code)
+@@ -63,6 +64,7 @@ typedef struct {
+     uint32_t halves, missed_halves, busy_us_max;
+     uint32_t frames, fich_bad, dch_bad, voice_frames, rep_err, rep_bits, lost, calls, other_dgid;
+     uint32_t pcm_drops, underruns, dec_us_max, demod_syncs;
++    uint32_t vw_corrected, vw_bad; // VW: IMBE channel bits corrected, frames with a word beyond its code
+ } ysf_radio_stats_t;
+ extern volatile ysf_radio_stats_t ysf_radio_stats;
+ 
+diff --git a/ysf/README.md b/ysf/README.md
+index 93ea4d5..b21b56e 100644
+--- a/ysf/README.md
++++ b/ysf/README.md
+@@ -36,6 +36,11 @@ MMDVMHost、MMDVM、DSDcc 等开源实现只读了事实（数值、表格、帧
+   YSF 用 20 符号同步、20 个符号的正负号至少 17 个对）→ `ysf_core.c`（找同步、锁定后按 480 dibit 一帧走、FICH 坏了用上一帧
+   推测、4 帧都不行算丢失）→ `ysf_radio.c`（通话、呼号、DG-ID，语音 49 比特 → 72 比特 → 我们的 AMBE+2 解码 → `voice_play.c`）。
+   状态在 AMBE overlay 后面（`ckcpu.ld .ysf_rx`，15.6 KB），和 NXDN / DMR 软件接收共用。
++- VW 接收：每个 VCH 就是 P25 Phase 1 的 144 比特 IMBE 帧（`ysf_vw_voice_get()` 按 facts.md 4.5 的交织表取出，纠错和解扰用
++  `p25/c/imbe/imbe_frame.c`）。VW 通话时 `overlay_imbe_dec_use()` 把 P25 overlay 的代码和表装到 AMBE 声码器的位置，只清零
++  IMBE 解码器自己的变量和 YSF 的解码器状态（`ckcpu.ld .ysf_vw_bss`，4.2 KB，在 P25 接收机的 RAM 上，两者不会同时用），
++  `.ysf_rx` 不动；DN 帧、通话结束、发射前再装回 AMBE。装着 IMBE 时 DMR 引擎的 `vocoder_sync()` 被拒绝。子帧头（FN 0、FT 1）
++  的两个 VCH 不放音（FTM-400D 录音里每个都要纠 14 比特，不像语音），用静音占时间。
+ - 发射：麦克风 → AMBE+2 编码，5 帧凑一个 CC；前导 240 dibit + HC 先进 FIFO 再按发射；松 PTT 时补静音、发 TC。
+   P25 物理层 FIFO（4800 符号/秒），调制电平 `ysf_tx_dev` 1536（1024 = P25 的 ±1.8 kHz → ±2.7 kHz）。
+ - DG-ID：存在信道的色码字节里，`unused2` 带 0xB0 标记才算（和 P25 NAC 一样的办法），否则 0——VFO 从 DMR 色码 1 切过来
+@@ -56,6 +61,7 @@ MMDVMHost、MMDVM、DSDcc 等开源实现只读了事实（数值、表格、帧
+ | 弱信号（COM23 去天线，−114 dBm） | 误符号率 2.2 – 2.9 %；同一批次 P25 2.70 % —— 和 P25 同等水平 |
+ | 中途加入 | 切到 YSF 后 0.2 – 0.5 s 开始放音，约 0.5 s 显示呼号 |
+ | 我们的发射频偏 | 用热点 P25（±1.8 kHz）做标尺：外侧 ±2.58 kHz（标准 2.7，−4.5 %） |
++| 真实 FTM-400D 直通录音（VW，25 s），C（`ysf/c/ysf_test rx … out.bit` 再 `vw`） | 240/240 帧 FICH 对；1185 个 IMBE 帧纠错 0 比特；子帧头 2 个 VCH 各 14 比特（不放音）；解码成 WAV |
+ 
+ ## 语音延迟（2026-11-26）
+ 
+@@ -92,6 +98,6 @@ MMDVMHost、MMDVM、DSDcc 等开源实现只读了事实（数值、表格、帧
+ 
+ ## 还没做
+ 
+-- VW（全速率，IMBE）放音：IMBE 解码器在 P25 overlay 里，和 AMBE overlay 不能同时用；现在只显示呼叫、状态栏 `VW`。
++- VW 发射（IMBE 编码器在 P25 overlay 里，和 YSF 接收机的状态放不下，要另想办法）。
+ - CPS 支持 YSF 信道（模式标记 0xA7、DG-ID）；最近通话记录 YSF 呼叫；DT1/DT2（GPS）、Wires-X、数据 FR。
+ - 和真八重洲电台空中互通（手头没有八重洲电台）。
+diff --git a/ysf/c/build.sh b/ysf/c/build.sh
+index 08c3283..aeb8607 100644
+--- a/ysf/c/build.sh
++++ b/ysf/c/build.sh
+@@ -4,4 +4,5 @@ cd "$(dirname "$0")/../.."
+ export PATH=/c/msys64/ucrt64/bin:$PATH
+ gcc -O2 -Wall -Wextra -Isrc/services -Ivocoder/c/ambe -Ip25/c/p25 -Ip25/c/imbe -o ysf/c/ysf_test.exe ysf/c/ysf_test.c \
+     src/services/ysf_core.c src/services/crc.c src/services/p25_demod.c src/services/fsk4.c vocoder/c/ambe/ambe_frame.c \
+-    vocoder/c/ambe/ambe_tables.c p25/c/p25/p25_fec.c p25/c/imbe/imbe_frame.c -lm
++    vocoder/c/ambe/ambe_tables.c p25/c/p25/p25_fec.c p25/c/imbe/imbe_frame.c p25/c/imbe/imbe_dec.c \
++    p25/c/imbe/imbe_parms.c p25/c/imbe/imbe_tables.c -lm
+diff --git a/ysf/c/ysf_test.c b/ysf/c/ysf_test.c
+index 5fc74f8..527e020 100644
+--- a/ysf/c/ysf_test.c
++++ b/ysf/c/ysf_test.c
+@@ -4,10 +4,13 @@
+ //   ysf_test dibits in.dibits [out.bit] the same from dibits (one a byte, as on the air)
+ //   ysf_test tx in.bit out.dibits SRC  a V/D mode 2 call from SRC to ALL with the AMBE frames of in.bit (5 a frame):
+ //                                       preamble, HC, CC (FN 0..6, FT 6), TC; one dibit a byte
++//   Voice FR (VW) frames: rx / dibits write their IMBE frames (18 bytes, imbe.h) into out.bit instead, and
++//   ysf_test vw in.bit out.wav          plays them through our IMBE decoder (p25/c/imbe) into a WAV (8 kHz)
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#include "imbe.h"
+ #include "p25_demod.h"
+ #include "ysf_core.h"
+ 
+@@ -35,7 +38,21 @@ static void frame_line(void)
+         }
+         printf("'");
+     }
+-    if (rx.voices) {
++    if ((f->dt == YSF_DT_VFR) && (f->fi == YSF_FI_CC)) {
++        int first = ((f->fn == 0) && (f->ft == 1)) ? YSF_VW_SUBHEADER_FIRST : 0; // the sub-header
++        printf(" VW errs");
++        for (int j = first; j < 5; j++) {
++            uint8_t in18[18], u88[88];
++            imbe_errors e;
++            ysf_vw_voice_get(&rx, j, in18);
++            imbe_decode_frame(in18, u88, &e);
++            printf(" %d%s", e.etotal, e.bad ? "!" : "");
++            if (out_bit) {
++                fwrite(in18, 1, 18, out_bit);
++            }
++        }
++    }
++    if (rx.voices && (f->dt != YSF_DT_VFR)) {
+         printf(" voice errs");
+         for (int j = 0; j < rx.voices; j++) {
+             printf(" %d", rx.voice_err[j]);
+@@ -100,15 +117,63 @@ static int run_tx(const char *bit, const char *out, const char *src)
+     return 0;
+ }
+ 
++static void put_le(FILE *f, uint32_t v, int n)
++{
++    for (int i = 0; i < n; i++) {
++        fputc((int)((v >> (8 * i)) & 0xFF), f);
++    }
++}
++
++static int run_vw(const char *bit, const char *out)
++{
++    FILE *in = fopen(bit, "rb"), *o = fopen(out, "wb");
++    if (!in || !o) {
++        return 1;
++    }
++    static imbe_decoder dec;
++    imbe_dec_init(&dec);
++    uint8_t in18[18];
++    int16_t pcm[IMBE_N];
++    uint32_t samples = 0;
++    fseek(o, 44, SEEK_SET);
++    while (fread(in18, 1, 18, in) == 18) {
++        imbe_dec_frame(&dec, in18, pcm);
++        for (int i = 0; i < IMBE_N; i++) {
++            put_le(o, (uint16_t)pcm[i], 2);
++        }
++        samples += IMBE_N;
++    }
++    fseek(o, 0, SEEK_SET);
++    fwrite("RIFF", 1, 4, o);
++    put_le(o, 36 + samples * 2, 4);
++    fwrite("WAVEfmt ", 1, 8, o);
++    put_le(o, 16, 4);
++    put_le(o, 1, 2);
++    put_le(o, 1, 2);
++    put_le(o, 8000, 4);
++    put_le(o, 16000, 4);
++    put_le(o, 2, 2);
++    put_le(o, 16, 2);
++    fwrite("data", 1, 4, o);
++    put_le(o, samples * 2, 4);
++    fclose(o);
++    printf("%u IMBE frames\n", samples / IMBE_N);
++    return 0;
++}
++
+ int main(int argc, char **argv)
+ {
+     if (argc < 3) {
+-        fprintf(stderr, "usage: ysf_test rx in.raw [out.bit] | dibits in.dibits [out.bit] | tx in.bit out.dibits SRC\n");
++        fprintf(stderr, "usage: ysf_test rx in.raw [out.bit] | dibits in.dibits [out.bit] | tx in.bit out.dibits SRC"
++                        " | vw in.bit out.wav\n");
+         return 2;
+     }
+     if (!strcmp(argv[1], "tx")) {
+         return run_tx(argv[2], argv[3], (argc > 4) ? argv[4] : "N0CALL");
+     }
++    if (!strcmp(argv[1], "vw") && (argc > 3)) {
++        return run_vw(argv[2], argv[3]);
++    }
+     FILE *in = fopen(argv[2], "rb");
+     if (!in) {
+         return 1;
+-- 
+2.43.0
+
